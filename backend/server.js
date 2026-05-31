@@ -16,16 +16,9 @@ const DB_FILE = path.join(__dirname, 'data', 'db.json');
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
-const defaultContent = [
-  { id:'rules-main', type:'rules', title:'General Police Rules', body:'1. Follow the chain of command and respect department ranks.\n2. Do not abuse police permissions, vehicles, weapons, or equipment.\n3. Follow official radio procedures and department codes during operations.\n4. Use lethal force only when department protocol allows it.\n5. Any violation must be recorded in the officer file.', sort:1, updatedAt:new Date().toISOString() },
-  { id:'promotions-main', type:'promotions', title:'Promotion System', body:'Promotions are based on activity, discipline, attendance, command evaluation, and report quality. No promotion is final without command approval.', sort:2, updatedAt:new Date().toISOString() },
-  { id:'conduct-main', type:'conduct', title:'Conduct Policy', body:'All officers must act professionally with civilians and other officers. Shouting, disrespectful language, and unprofessional behavior during roleplay scenes are prohibited.', sort:3, updatedAt:new Date().toISOString() },
-  { id:'equipment-main', type:'equipment', title:'Equipment & Vehicles', body:'Vehicles and weapons must be used according to rank and assignment. Police equipment may not be given to anyone outside the department.', sort:4, updatedAt:new Date().toISOString() }
-];
+const defaultContent = [];
 
-const defaultAnnouncements = [
-  { id:'welcome', title:'Official Police Portal Launched', body:'The official department portal is now active for roster display, regulations, announcements, and command notices.', pinned:true, createdAt:new Date().toISOString() }
-];
+const defaultAnnouncements = [];
 
 function baseDb(){
   return {
@@ -46,14 +39,30 @@ function ensureDbFile(){
   if(!fs.existsSync(DB_FILE)) fs.writeFileSync(DB_FILE, JSON.stringify(baseDb(), null, 2));
 }
 function normalizeDb(db){
-  const next = { ...baseDb(), ...(db || {}) };
-  next.settings = { ...baseDb().settings, ...(db && db.settings ? db.settings : {}) };
-  if(!Array.isArray(next.content)) next.content = [];
-  if(Array.isArray(db && db.rules) && next.content.length === 0){
-    next.content = db.rules.map((r,i)=>({ id:r.id || nanoid(8), type:'rules', title:r.title || 'Rule', body:r.body || r.url || '', sort:i+1, updatedAt:new Date().toISOString() }));
+  const incoming = db || {};
+  const next = { ...baseDb(), ...incoming };
+  next.settings = { ...baseDb().settings, ...(incoming.settings ? incoming.settings : {}) };
+
+  // Important: only seed default content when the database does not have
+  // a content array yet. If command staff deletes every regulation, keep
+  // the list empty instead of restoring the demo defaults.
+  const hasContentArray = Array.isArray(incoming.content);
+  if(hasContentArray) {
+    next.content = incoming.content;
+  } else if(Array.isArray(incoming.rules)) {
+    next.content = incoming.rules.map((r,i)=>({
+      id:r.id || nanoid(8),
+      type:'rules',
+      title:r.title || 'Rule',
+      body:r.body || r.url || '',
+      sort:i+1,
+      updatedAt:new Date().toISOString()
+    }));
+  } else {
+    next.content = defaultContent;
   }
-  if(next.content.length === 0) next.content = defaultContent;
-  if(!Array.isArray(next.announcements)) next.announcements = defaultAnnouncements;
+
+  if(Array.isArray(incoming.announcements)) next.announcements = incoming.announcements; else next.announcements = [];
   if(!Array.isArray(next.roster)) next.roster = [];
   if(!Array.isArray(next.actions)) next.actions = [];
   return next;
@@ -90,7 +99,7 @@ function cleanOfficer(o){
 }
 function sortContent(items){ return [...(items||[])].sort((a,b)=>(Number(a.sort)||0)-(Number(b.sort)||0) || String(a.title||'').localeCompare(String(b.title||''))); }
 
-app.get('/', (_,res)=>res.json({ ok:true, service:'True Reality RP Police Department', health:'/api/health' }));
+app.get('/', (_,res)=>res.json({ ok:true, service:'True Reality RP Police Department' }));
 app.get('/api/health', (_,res)=>res.json({ok:true, time:new Date().toISOString()}));
 app.post('/api/auth/login', (req,res)=>{
   const { username, password } = req.body || {};
@@ -99,12 +108,20 @@ app.post('/api/auth/login', (req,res)=>{
 });
 app.get('/api/public/state', (_,res)=>{
   const db = readDb();
+  const lastSyncTime = db.lastSync ? new Date(db.lastSync).getTime() : 0;
+  const recordsFresh = !!lastSyncTime && (Date.now() - lastSyncTime) <= 125000;
+  const roster = (db.roster || []).map(o => ({
+    ...o,
+    online: recordsFresh && o.online === true,
+    onduty: recordsFresh && o.online === true && o.onduty === true
+  }));
   res.json({
     settings:db.settings||{},
     content:sortContent(db.content||[]),
     announcements:[...(db.announcements||[])].sort((a,b)=>(b.pinned===true)-(a.pinned===true) || String(b.createdAt||'').localeCompare(String(a.createdAt||''))),
-    roster:db.roster||[],
-    lastSync:db.lastSync||null
+    roster,
+    lastSync:db.lastSync||null,
+    recordsFresh
   });
 });
 
